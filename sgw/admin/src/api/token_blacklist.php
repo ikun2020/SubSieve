@@ -72,15 +72,53 @@ if ($method === 'POST') {
         if ($e['token'] === $token) json_err('该 Token 已在黑名单中');
     }
 
-    $entries[] = ['token' => $token, 'comment' => $comment, 'added_at' => date('Y-m-d H:i')];
+    $entries[] = [
+        'token' => $token,
+        'comment' => $comment,
+        'added_at' => date('Y-m-d H:i'),
+        'advanced' => false,
+        'advanced_at' => '',
+    ];
     if (!write_token_blacklist($entries)) json_err('写入失败，请检查文件权限');
     $reload = nginx_reload();
     json_out(['ok' => true, 'nginx_reloaded' => $reload]);
 }
 
-// PATCH — 更新备注
+// PATCH — 更新备注 / 批量设置高级黑名单
 if ($method === 'PATCH') {
-    $body    = json_decode(file_get_contents('php://input'), true) ?? [];
+    $body = json_decode(file_get_contents('php://input'), true) ?? [];
+    $action = trim((string)($body['action'] ?? ''));
+
+    if ($action === 'set_advanced') {
+        $tokens = $body['tokens'] ?? [];
+        if (!is_array($tokens)) json_err('tokens 参数不合法');
+
+        $targetSet = [];
+        foreach ($tokens as $rawToken) {
+            $token = trim((string)$rawToken);
+            if ($token === '') continue;
+            if (!token_blacklist_value_is_safe($token)) json_err('Token contains invalid characters');
+            $targetSet[$token] = true;
+        }
+        if (!$targetSet) json_err('请先勾选 Token');
+
+        $advanced = !empty($body['advanced']);
+        $entries = read_token_blacklist();
+        $updated = 0;
+        $now = date('Y-m-d H:i');
+        foreach ($entries as &$e) {
+            if (!isset($targetSet[$e['token']])) continue;
+            $e['advanced'] = $advanced;
+            $e['advanced_at'] = $advanced ? ($e['advanced_at'] ?: $now) : '';
+            $updated++;
+        }
+        unset($e);
+
+        if ($updated <= 0) json_err('未找到选中的 Token');
+        if (!write_token_blacklist($entries)) json_err('写入失败，请检查文件权限');
+        json_out(['ok' => true, 'updated' => $updated]);
+    }
+
     $token   = trim($body['token'] ?? '');
     $comment = trim($body['comment'] ?? '');
 
@@ -98,7 +136,6 @@ if ($method === 'PATCH') {
     if (!write_token_blacklist($entries)) json_err('写入失败，请检查文件权限');
     json_out(['ok' => true]);
 }
-
 // DELETE — 移除 Token 黑名单
 if ($method === 'DELETE') {
     $body  = json_decode(file_get_contents('php://input'), true) ?? [];

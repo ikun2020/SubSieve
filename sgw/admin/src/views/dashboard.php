@@ -458,7 +458,7 @@ tr:hover td{background:rgba(99,102,241,.04)}
           <button class="btn-primary" onclick="tbAdd()">添加</button>
         </div>
         <div class="apply-hint" style="margin-bottom:14px;color:#eab308">
-          ⚡ Token 黑名单会直接拦截命中的 Token；下方今日拉取统计包含成功和被拦截的请求，仅显示今日总拉取次数，不展示请求 IP。
+          ⚡ Token 黑名单会直接拦截命中的 Token；高级 Token 每 3 小时追踪拉取 IP 并自动加入 IP 黑名单，白名单 IP 会跳过。
         </div>
         <div id="tb-list"><div class="loading">加载中…</div></div>
       </div>
@@ -1729,7 +1729,13 @@ async function loadTokenBlacklist() {
     return;
   }
   document.getElementById('tb-list').innerHTML = `
-    <table><thead><tr><th>Token</th><th>今日拉取</th><th>备注</th><th>最近拉取</th><th>添加时间</th><th>操作</th></tr></thead>
+    <div class="batch-row">
+      <label><input type="checkbox" id="tb-check-all" onchange="toggleAllTb(this)"> 全选</label>
+      <button class="btn-primary" style="font-size:12px;padding:5px 12px" onclick="tbBatchAdvanced(true)">标记高级</button>
+      <button class="mode-btn" onclick="tbBatchAdvanced(false)">取消高级</button>
+      <span class="auto-timer">高级 Token 每 3 小时追踪拉取 IP</span>
+    </div>
+    <table><thead><tr><th style="width:30px"></th><th>Token</th><th>今日拉取</th><th>备注</th><th>最近拉取</th><th>添加时间</th><th>操作</th></tr></thead>
     <tbody>${entries.map(e => {
       const todayTotal = Number(e.today_total || 0);
       const pullsHtml = todayTotal > 0
@@ -1740,8 +1746,11 @@ async function loadTokenBlacklist() {
         : '<span style="color:#94a3b8">暂无记录</span>';
       const tok = e.token || '';
       const tokDisplay = tok.length > 16 ? tok.substr(0,8)+'…'+tok.slice(-4) : tok;
+      const advancedTitle = e.advanced_at ? `高级黑名单，标记于 ${esc(e.advanced_at)}` : '高级黑名单';
+      const advancedBadge = e.advanced ? `<span class="badge badge-429" style="margin-left:6px" title="${advancedTitle}">高级</span>` : '';
       return `<tr>
-        <td style="font-family:monospace;font-size:12px" title="${esc(tok)}">${esc(tokDisplay)}<button class="copy-btn" data-val="${esc(tok)}" onclick="copyText(this.dataset.val)" style="margin-left:4px">复制</button></td>
+        <td><input type="checkbox" class="tb-check" value="${esc(tok)}"></td>
+        <td title="${esc(tok)}"><span style="font-family:monospace;font-size:12px">${esc(tokDisplay)}</span><button class="copy-btn" data-val="${esc(tok)}" onclick="copyText(this.dataset.val)" style="margin-left:4px">复制</button>${advancedBadge}</td>
         <td>${pullsHtml}</td>
         ${makeCommentCell('/api/token_blacklist.php', 'token', tok, e.comment||'')}
         <td style="color:#64748b;font-size:11px;white-space:nowrap">${lastPullHtml}</td>
@@ -1753,6 +1762,22 @@ async function loadTokenBlacklist() {
   attachCommentCells(document.getElementById('tb-list'));
 }
 
+function toggleAllTb(cb) {
+  document.querySelectorAll('.tb-check').forEach(c => c.checked = cb.checked);
+}
+
+async function tbBatchAdvanced(advanced) {
+  const tokens = Array.from(document.querySelectorAll('.tb-check:checked')).map(c => c.value);
+  if (!tokens.length) { toast('请先勾选 Token','err'); return; }
+  const actionText = advanced ? '标记为高级黑名单' : '取消高级黑名单标记';
+  if (!confirm(`确定将选中的 ${tokens.length} 个 Token ${actionText}？`)) return;
+  const d = await apiFetch('/api/token_blacklist.php', {
+    method:'PATCH', body:JSON.stringify({action:'set_advanced', tokens, advanced}),
+    headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
+  });
+  if (d.ok) { toast(`✅ 已${actionText}`); loadTokenBlacklist(); }
+  else toast(d.error||'操作失败','err');
+}
 async function tbAdd() {
   const tok = document.getElementById('tb-token').value.trim();
   const cmt = document.getElementById('tb-comment').value.trim();

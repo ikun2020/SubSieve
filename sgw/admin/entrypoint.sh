@@ -70,5 +70,19 @@ fi
     done
 ) &
 
+ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL="${ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL:-10800}"
+case "$ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL" in
+    ''|*[!0-9]*) ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL=10800 ;;
+esac
+if [ "$ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL" -lt 300 ]; then
+    ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL=10800
+fi
+
+(
+    while true; do
+        php /var/www/html/tasks/advanced_token_ip_blacklist.php >/proc/1/fd/1 2>/proc/1/fd/2 || true
+        sleep "$ADVANCED_TOKEN_IP_BLACKLIST_INTERVAL"
+    done
+) &
 php-fpm -D
 exec nginx -g 'daemon off;'
