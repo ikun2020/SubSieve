@@ -15,6 +15,7 @@ chmod 777 "$SUBSCRIBE_DIR"
 [ -f "$SUBSCRIBE_DIR/whitelist_ips.txt" ] || touch "$SUBSCRIBE_DIR/whitelist_ips.txt"
 [ -f "$SUBSCRIBE_DIR/admin_settings.json" ] || echo "{}" > "$SUBSCRIBE_DIR/admin_settings.json"
 [ -f "$SUBSCRIBE_DIR/token_blacklist.json" ] || echo "[]" > "$SUBSCRIBE_DIR/token_blacklist.json"
+touch "$SUBSCRIBE_DIR/token_blacklist.json.lock"
 if [ ! -f "$SUBSCRIBE_DIR/token_blacklist.conf" ]; then
     cat > "$SUBSCRIBE_DIR/token_blacklist.conf" <<'TOKENEOF'
 map $arg_token $is_query_token_blacklisted {
@@ -45,6 +46,7 @@ chmod 666 \
     "$SUBSCRIBE_DIR/whitelist_ips.txt" \
     "$SUBSCRIBE_DIR/admin_settings.json" \
     "$SUBSCRIBE_DIR/token_blacklist.json" \
+    "$SUBSCRIBE_DIR/token_blacklist.json.lock" \
     "$SUBSCRIBE_DIR/token_blacklist.conf"
 
 php -r 'require "/var/www/html/config.php"; write_token_blacklist_files(read_token_blacklist_entries()); @file_put_contents(NGINX_RELOAD_SIGNAL, "1", LOCK_EX);' || true

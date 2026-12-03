@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/_auth.php';
 require_once dirname(__DIR__) . '/token_pull_cache.php';
+require_once dirname(__DIR__) . '/token_auto_ban.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
@@ -25,6 +26,11 @@ if ($method === 'GET') {
     }, $entries);
 
     json_out(['ok' => true, 'entries' => $result]);
+}
+
+if (in_array($method, ['POST', 'PATCH', 'DELETE'], true)) {
+    $writeLock = lock_token_blacklist();
+    if (!$writeLock) json_err('无法锁定 Token 黑名单，请稍后重试', 500);
 }
 
 // POST — 添加 Token 黑名单
@@ -113,7 +119,12 @@ if ($method === 'DELETE') {
     if (!$token) json_err('缺少 token 参数');
     if (!token_blacklist_value_is_safe($token)) json_err('Token contains invalid characters');
 
-    $entries = array_values(array_filter(read_token_blacklist(), fn($e) => $e['token'] !== $token));
+    $currentEntries = read_token_blacklist();
+    $entries = array_values(array_filter($currentEntries, fn($e) => $e['token'] !== $token));
+    if (count($entries) === count($currentEntries)) {
+        json_out(['ok' => true, 'nginx_reloaded' => nginx_reload()]);
+    }
+    if (!record_token_release($token)) json_err('无法保存移除时间，请检查文件权限', 500);
     if (!write_token_blacklist($entries)) json_err('写入失败，请检查文件权限');
     $reload = nginx_reload();
     json_out(['ok' => true, 'nginx_reloaded' => $reload]);

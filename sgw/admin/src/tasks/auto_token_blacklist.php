@@ -8,10 +8,10 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once dirname(__DIR__) . '/config.php';
+require_once dirname(__DIR__) . '/token_auto_ban.php';
 
 const AUTO_TOKEN_BLACKLIST_INTERVAL_LINES = 10000;
 const AUTO_TOKEN_BLACKLIST_MAX_BYTES = 16777216;
-const AUTO_TOKEN_BLACKLIST_THRESHOLD = 2;
 const AUTO_TOKEN_BLACKLIST_LOCK = '/tmp/subsieve_auto_token_blacklist.lock';
 const AUTO_TOKEN_BLACKLIST_STATE = '/etc/nginx/subscribe/.auto_token_blacklist_state.json';
 
@@ -33,7 +33,8 @@ flock($lock, LOCK_UN);
 fclose($lock);
 
 function auto_token_blacklist_run(): array {
-    if (!auto_token_blacklist_log_changed()) {
+    $logState = auto_token_blacklist_log_state();
+    if ($logState === null || !auto_token_blacklist_log_changed($logState)) {
         return ['added_count' => 0, 'reloaded' => false, 'error' => ''];
     }
 
@@ -72,51 +73,23 @@ function auto_token_blacklist_run(): array {
             $blacklistHitCache[$ip] = auto_token_blacklist_ip_in_cidr_index($ip, $blacklistIndex);
         }
         if ($blacklistHitCache[$ip]) {
-            $tokenBlacklistedIpAttempts[$tok][$ip] = true;
+            note_token_blacklisted_ip_attempt($tokenBlacklistedIpAttempts, $tok, $ip, $line);
         }
     }
 
-    $tokensToAutoBan = [];
-    $existingTokenSet = $tokenBlacklist;
-    foreach ($tokenBlacklistedIpAttempts as $tok => $ipSet) {
-        if (count($ipSet) < AUTO_TOKEN_BLACKLIST_THRESHOLD) continue;
-        if (isset($existingTokenSet[$tok])) continue;
-        if (!token_blacklist_value_is_safe($tok)) continue;
-
-        $tokensToAutoBan[] = $tok;
-        $existingTokenSet[$tok] = true;
+    $result = auto_ban_tokens($tokenBlacklistedIpAttempts);
+    if ($result['error'] === '') {
+        auto_token_blacklist_save_log_state($logState);
     }
 
-    $reloaded = false;
-    $error = '';
-    if ($tokensToAutoBan) {
-        $updatedEntries = $tokenBlacklistEntries;
-        foreach ($tokensToAutoBan as $tok) {
-            $updatedEntries[] = [
-                'token' => $tok,
-                'comment' => hex2bin('e887aae58aa8e68b89e9bb91efbc9a3220e4b8aae9bb91e5908de58d9520495020e8aebfe997ae'),
-                'added_at' => date('Y-m-d H:i'),
-            ];
-        }
-
-        if (write_token_blacklist_files($updatedEntries)) {
-            $reloaded = nginx_reload();
-        } else {
-            $error = 'write_failed';
-        }
-    }
-
-    if ($error === '') {
-        auto_token_blacklist_save_log_state();
-    }
-
-    return ['added_count' => count($tokensToAutoBan), 'reloaded' => $reloaded, 'error' => $error];
+    return [
+        'added_count' => count($result['tokens']),
+        'reloaded' => $result['reloaded'],
+        'error' => $result['error'],
+    ];
 }
 
-function auto_token_blacklist_log_changed(): bool {
-    $current = auto_token_blacklist_log_state();
-    if ($current === null) return false;
-
+function auto_token_blacklist_log_changed(array $current): bool {
     $previous = null;
     if (file_exists(AUTO_TOKEN_BLACKLIST_STATE)) {
         $data = json_decode((string)file_get_contents(AUTO_TOKEN_BLACKLIST_STATE), true);
@@ -129,9 +102,7 @@ function auto_token_blacklist_log_changed(): bool {
         || (int)($previous['mtime'] ?? -1) !== (int)$current['mtime'];
 }
 
-function auto_token_blacklist_save_log_state(): void {
-    $state = auto_token_blacklist_log_state();
-    if ($state === null) return;
+function auto_token_blacklist_save_log_state(array $state): void {
     @file_put_contents(AUTO_TOKEN_BLACKLIST_STATE, json_encode($state), LOCK_EX);
     @chmod(AUTO_TOKEN_BLACKLIST_STATE, 0666);
 }

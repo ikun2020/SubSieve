@@ -1825,7 +1825,7 @@ async function quickBanToken(token) {
 }
 
 async function tbDel(token) {
-  if (!confirm(`确定移除该 Token？`)) return;
+  if (!confirm('确定移除该 Token？移除后，自动拉黑会从新的请求重新统计。')) return;
   const d = await apiFetch('/api/token_blacklist.php', {
     method:'DELETE', body:JSON.stringify({token}),
     headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},

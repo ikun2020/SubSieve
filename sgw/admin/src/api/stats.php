@@ -1,8 +1,8 @@
 <?php
 require_once __DIR__ . '/_auth.php';
+require_once dirname(__DIR__) . '/token_auto_ban.php';
 
 $STATS_MAX_LINES = 10000;
-$AUTO_TOKEN_BLACKLIST_THRESHOLD = 2;
 
 $ips    = [];   // ip => [total,200,403,429,444]  (recent window, today only)
 $tokens = [];   // token => [count, last_time]     (recent window, today only)
@@ -10,7 +10,7 @@ $badUas = [];   // ua => count (403 only, today)
 
 $suspTokenIps = [];                 // token => {ip => true}
 $suspIpTokens = [];                  // ip    => {token => true}
-$tokenBlacklistedIpAttempts = [];    // token => {blacklisted ip => true}
+$tokenBlacklistedIpAttempts = [];    // token => {blacklisted ip => latest timestamp}
 
 $tokenBlacklistEntries = read_token_blacklist_entries();
 $tokenBlacklist = [];
@@ -74,7 +74,7 @@ foreach (stats_recent_log_lines(LOG_FILE, $STATS_MAX_LINES) as $line) {
             $blacklistHitCache[$ip] = stats_ip_in_cidr_index($ip, $blacklistIndex);
         }
         if ($blacklistHitCache[$ip]) {
-            $tokenBlacklistedIpAttempts[$tok][$ip] = true;
+            note_token_blacklisted_ip_attempt($tokenBlacklistedIpAttempts, $tok, $ip, $line);
         }
 
         if ($status === 200) {
@@ -83,41 +83,13 @@ foreach (stats_recent_log_lines(LOG_FILE, $STATS_MAX_LINES) as $line) {
     }
 }
 
-$autoBannedTokens = [];
-$autoBanReloaded = false;
-$autoBanError = '';
-$tokensToAutoBan = [];
-$existingTokenSet = $tokenBlacklist;
-
-foreach ($tokenBlacklistedIpAttempts as $tok => $ipSet) {
-    if (count($ipSet) < $AUTO_TOKEN_BLACKLIST_THRESHOLD) continue;
-    if (isset($existingTokenSet[$tok])) continue;
-    if (!token_blacklist_value_is_safe($tok)) continue;
-
-    $tokensToAutoBan[] = $tok;
-    $existingTokenSet[$tok] = true;
-}
-
-if ($tokensToAutoBan) {
-    $updatedEntries = $tokenBlacklistEntries;
-    foreach ($tokensToAutoBan as $tok) {
-        $updatedEntries[] = [
-            'token' => $tok,
-            'comment' => hex2bin('e887aae58aa8e68b89e9bb91efbc9a3220e4b8aae9bb91e5908de58d9520495020e8aebfe997ae'),
-            'added_at' => date('Y-m-d H:i'),
-        ];
-    }
-
-    if (write_token_blacklist_files($updatedEntries)) {
-        $autoBannedTokens = $tokensToAutoBan;
-        $autoBanReloaded = nginx_reload();
-        foreach ($autoBannedTokens as $tok) {
-            $tokenBlacklist[$tok] = true;
-            unset($tokens[$tok], $suspTokenIps[$tok]);
-        }
-    } else {
-        $autoBanError = 'write_failed';
-    }
+$autoBan = auto_ban_tokens($tokenBlacklistedIpAttempts);
+$autoBannedTokens = $autoBan['tokens'];
+$autoBanReloaded = $autoBan['reloaded'];
+$autoBanError = $autoBan['error'];
+foreach ($autoBannedTokens as $tok) {
+    $tokenBlacklist[$tok] = true;
+    unset($tokens[$tok], $suspTokenIps[$tok]);
 }
 
 uasort($ips, fn($a,$b) => $b['total'] - $a['total']);
