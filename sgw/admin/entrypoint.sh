@@ -55,6 +55,20 @@ chmod 777 /var/log/subscribe
 touch /var/log/subscribe/access.log
 chmod 666 /var/log/subscribe/access.log
 
+# Keep the derived statistics local to the admin container.
+mkdir -p /run/subsieve
+(
+    while true; do
+        status=0
+        nice -n 10 php /var/www/html/tasks/cache_token_pulls.php >/proc/1/fd/1 2>/proc/1/fd/2 || status=$?
+        if [ "$status" -eq 75 ]; then
+            sleep 1
+        else
+            sleep 15
+        fi
+    done
+) &
+
 AUTO_TOKEN_BLACKLIST_INTERVAL="${AUTO_TOKEN_BLACKLIST_INTERVAL:-60}"
 case "$AUTO_TOKEN_BLACKLIST_INTERVAL" in
     ''|*[!0-9]*) AUTO_TOKEN_BLACKLIST_INTERVAL=60 ;;

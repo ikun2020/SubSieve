@@ -260,6 +260,7 @@ tr:hover td{background:rgba(99,102,241,.04)}
           <div class="log-filter" id="filter-token" role="textbox" aria-label="过滤 Token（自动去重）" tabindex="0" contenteditable="true" data-placeholder="过滤 Token（自动去重）" spellcheck="false" data-lpignore="true" data-1p-ignore="true" onpaste="pastePlainText(event)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur()}" oninput="logPage=1;renderLogs()"></div>
           <div class="log-filter" id="filter-ua" role="textbox" aria-label="过滤 UA（不分大小写）" tabindex="0" contenteditable="true" data-placeholder="过滤 UA（不分大小写）" spellcheck="false" data-lpignore="true" data-1p-ignore="true" onpaste="pastePlainText(event)" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur()}" oninput="logPage=1;renderLogs()"></div>
           <span class="auto-timer" id="log-count">—</span>
+          <span class="auto-timer" id="log-scan-limited" hidden>仅扫描最近 32 MiB 日志</span>
           <div class="radio-group">
             <label><input type="radio" name="sub-filter" value="subscribe" checked onchange="logPage=1;renderLogs()"> 仅订阅相关</label>
             <label><input type="radio" name="sub-filter" value="all" onchange="logPage=1;renderLogs()"> 显示全部</label>
@@ -567,12 +568,13 @@ tr:hover td{background:rgba(99,102,241,.04)}
 const BASE = <?= json_encode(ADMIN_SECRET_PATH !== '' ? '/' . ADMIN_SECRET_PATH : '') ?>;
 const SUBSCRIBE_PATH = <?= json_encode($_preSg['subscribe_path'] ?? '/s') ?>;
 let allLogs = [];
+let logRequestId = 0;
 let logMode = 'today';   // 'today' | 'all'
 let logLimit = 100;      // 0=瀑布流（无限制）
 let logPage = 1;         // 当前页（分页模式）
 let blacklistIpSet = new Set();
 let whitelistIpSet = new Set();
-let cloudCidrs = [];     // 云服务商CIDR列表，用于检测云IP
+let cloudPrefixes = new Map();
 let allStatsData = null; // 完整统计数据缓存
 let statsLimits = {ips: 10, tokens: 10, uas: 10, suspTokens: 10, suspIps: 10};
 let statsPages  = {ips:  1, tokens:  1, uas:  1, suspTokens:  1, suspIps:  1};
@@ -699,7 +701,7 @@ function requestPathFromLog(request) {
 }
 
 function isSubscribeLog(log) {
-  if (log && log.is_subscribe) return true;
+  if (log && typeof log.is_subscribe === 'boolean') return log.is_subscribe;
   const path = requestPathFromLog(log ? log.request : '');
   const prefixes = Array.from(new Set([
     normalizeLogPath(SUBSCRIBE_PATH || '/s'),
@@ -756,29 +758,36 @@ function jumpPage() {
 // ── 云IP检测辅助函数 ───────────────────────────────────────────
 function ipToInt(ip) {
   const parts = ip.split('.');
-  if (parts.length !== 4) return null;
-  return parts.reduce((acc, p) => (acc * 256 + parseInt(p, 10)), 0);
+  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return null;
+  return parts.reduce((acc, part) => acc * 256 + Number(part), 0);
 }
 
-function ipInCidr(ipInt, cidr) {
-  const slash = cidr.indexOf('/');
-  const base = slash >= 0 ? cidr.slice(0, slash) : cidr;
-  const bits = slash >= 0 ? parseInt(cidr.slice(slash + 1)) : 32;
-  const baseParts = base.split('.');
-  if (baseParts.length !== 4) return false;
-  const baseInt = baseParts.reduce((acc, p) => (acc * 256 + parseInt(p, 10)), 0);
-  const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
-  return ((ipInt >>> 0) & mask) === ((baseInt >>> 0) & mask);
+function buildCloudPrefixes(cidrs) {
+  const prefixes = new Map();
+  for (const cidr of cidrs) {
+    const [base, bits = '32'] = cidr.split('/');
+    const ip = ipToInt(base);
+    if (ip === null) continue;
+    const mask = Number(bits) === 0 ? 0 : -1 << (32 - Number(bits));
+    if (!prefixes.has(mask)) prefixes.set(mask, new Set());
+    prefixes.get(mask).add(ip & mask);
+  }
+  return prefixes;
 }
 
 function isCloudIp(ip) {
   const ipInt = ipToInt(ip);
   if (ipInt === null) return false;
-  return cloudCidrs.some(cidr => ipInCidr(ipInt, cidr));
+  for (const [mask, prefixes] of cloudPrefixes) {
+    if (prefixes.has(ipInt & mask)) return true;
+  }
+  return false;
 }
 
 // ── 日志 ──────────────────────────────────────────────────────
 async function loadLogs() {
+  const requestId = ++logRequestId;
+  document.getElementById('log-scan-limited').hidden = true;
   document.getElementById('log-tbody').innerHTML = '<tr><td colspan="8" class="loading">加载中…</td></tr>';
   const [logsData, blData, cloudData, wlData] = await Promise.all([
     apiFetch('/api/logs.php?mode=' + logMode),
@@ -786,9 +795,10 @@ async function loadLogs() {
     apiFetch('/api/blacklist.php?cloud_cidrs=1'),
     apiFetch('/api/whitelist.php'),
   ]);
+  if (requestId !== logRequestId) return;
   blacklistIpSet = new Set((blData.entries || []).map(e => e.ip));
   whitelistIpSet = new Set((wlData.entries || []).map(e => e.ip));
-  cloudCidrs = cloudData.cidrs || [];
+  cloudPrefixes = buildCloudPrefixes(cloudData.cidrs || []);
   wlCommentMap = {}; (wlData.entries || []).forEach(e => wlCommentMap[e.ip] = e.comment || '');
   blCommentMap = {}; (blData.entries || []).forEach(e => blCommentMap[e.ip] = e.comment || '');
   if (!logsData.ok) {
@@ -796,6 +806,7 @@ async function loadLogs() {
     toast('加载日志失败: ' + (logsData.error||''), 'err'); return;
   }
   allLogs = logsData.logs || [];
+  document.getElementById('log-scan-limited').hidden = !logsData.scan_limited;
   renderLogs();
 }
 
@@ -827,7 +838,7 @@ function renderLogs() {
   });
 
   // 最新的在最上面
-  rows = rows.slice().reverse();
+  rows.reverse();
 
   // Token过滤时按IP去重（每个IP只保留最新一条）
   if (fToken) {
@@ -1738,10 +1749,14 @@ async function loadTokenBlacklist() {
     <table><thead><tr><th style="width:30px"></th><th>Token</th><th>今日拉取</th><th>备注</th><th>最近拉取</th><th>添加时间</th><th>操作</th></tr></thead>
     <tbody>${entries.map(e => {
       const todayTotal = Number(e.today_total || 0);
-      const pullsHtml = todayTotal > 0
+      const pullsHtml = e.stats_ready === false
+        ? '<span style="color:var(--text2);font-size:11px">统计整理中</span>'
+        : todayTotal > 0
         ? `<span style="font-size:12px;color:#ef4444">今日拉取 ${todayTotal} 次</span>`
         : '<span style="color:#475569;font-size:11px">今日无拉取</span>';
-      const lastPullHtml = e.last_pull_at
+      const lastPullHtml = e.stats_ready === false
+        ? '<span style="color:var(--text2)">统计整理中</span>'
+        : e.last_pull_at
         ? esc(e.last_pull_at)
         : '<span style="color:#94a3b8">暂无记录</span>';
       const tok = e.token || '';

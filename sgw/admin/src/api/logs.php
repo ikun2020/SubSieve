@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/_auth.php';
+require_once dirname(__DIR__) . '/access_log.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
@@ -110,6 +111,7 @@ if ($method === 'POST') {
         @unlink($tmpOut);
     }
 
+    access_log_mark_rewritten(LOG_FILE);
     json_out(['ok' => true, 'imported' => $imported, 'total' => $total]);
 }
 
@@ -118,7 +120,8 @@ if ($method === 'DELETE') {
     // 删除当前所有日志
     if (($_SERVER['HTTP_X_DELETE_ALL'] ?? '') === '1') {
         if (file_exists(LOG_FILE)) {
-            file_put_contents(LOG_FILE, '', LOCK_EX);
+            if (file_put_contents(LOG_FILE, '', LOCK_EX) === false) json_err('无法清空日志');
+            access_log_mark_rewritten(LOG_FILE);
         }
         json_out(['ok' => true, 'deleted' => 'all', 'kept' => 0]);
     }
@@ -142,37 +145,47 @@ if ($method === 'DELETE') {
         $kept[] = $line;
     }
 
-    file_put_contents(LOG_FILE, implode("\n", $kept) . (count($kept) ? "\n" : ''), LOCK_EX);
+    if (file_put_contents(LOG_FILE, implode("\n", $kept) . (count($kept) ? "\n" : ''), LOCK_EX) === false) {
+        json_err('无法更新日志文件');
+    }
+    access_log_mark_rewritten(LOG_FILE);
     json_out(['ok' => true, 'deleted' => $deletedCount, 'kept' => count($kept)]);
 }
 
 // ── GET — 返回日志列表 ──────────────────────────────────────
 $mode    = $_GET['mode'] ?? 'today';
-$today   = app_today_label();
 $maxRows = 10000;
 $logs    = [];
+$scanLimited = false;
+$today = new DateTimeImmutable('today', app_timezone());
+$dayStart = $today->getTimestamp();
+$dayEnd = $today->modify('+1 day')->getTimestamp();
 
-if (file_exists(LOG_FILE)) {
-    $handle = fopen(LOG_FILE, 'r');
-    if ($handle) {
-        $buffer = [];
-        while (($line = fgets($handle)) !== false) {
-            $line = rtrim($line);
-            if ($line === '') continue;
-            if ($mode === 'today' && !log_line_is_today($line)) continue;
-            $buffer[] = $line;
-            if (count($buffer) > $maxRows) array_shift($buffer);
+$handle = @fopen(LOG_FILE, 'rb');
+if ($handle) {
+    $size = fstat($handle)['size'];
+    foreach (access_log_tail($handle, $size) as $raw) {
+        if ($mode === 'today') {
+            $timestamp = log_datetime($raw)?->getTimestamp();
+            if ($timestamp === null || $timestamp < $dayStart || $timestamp >= $dayEnd) continue;
         }
-        fclose($handle);
 
-        foreach ($buffer as $raw) {
-            $entry = parse_line($raw);
-            if ($entry) $logs[] = $entry;
-        }
+        $entry = parse_line($raw);
+        if (!$entry) continue;
+        $logs[] = $entry;
+        if (count($logs) >= $maxRows) break;
     }
+    fclose($handle);
+    $scanLimited = count($logs) < $maxRows && $size > ACCESS_LOG_SCAN_BYTES;
 }
 
-json_out(['ok' => true, 'logs' => $logs, 'date' => $today, 'mode' => $mode]);
+json_out([
+    'ok' => true,
+    'logs' => array_reverse($logs),
+    'date' => $today->format('d/M/Y'),
+    'mode' => $mode,
+    'scan_limited' => $scanLimited,
+]);
 
 // ── 解析一行内部格式日志 ──────────────────────────────────────
 function parse_line(string $line): ?array {
@@ -187,7 +200,8 @@ function parse_line(string $line): ?array {
     $bytes = $parsed['bytes'];
     $ua = $parsed['ua'];
 
-    $token = token_from_request($request);
+    $path = request_path_from_log($request);
+    $token = token_from_request($request, $path);
 
     $timeShort = preg_replace('/ \+\d+$/', '', $time);
     if (preg_match('/^(\d{2})\/(\w{3})\/(\d{4}):(\d{2}:\d{2}:\d{2})$/', $timeShort, $dm)) {
@@ -205,7 +219,7 @@ function parse_line(string $line): ?array {
         'bytes'   => $bytes,
         'ua'      => $ua,
         'token'   => $token,
-        'is_subscribe' => is_subscribe_request($request),
+        'is_subscribe' => is_subscribe_request($request, $path),
     ];
 }
 

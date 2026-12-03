@@ -1,57 +1,26 @@
 <?php
 require_once __DIR__ . '/_auth.php';
+require_once dirname(__DIR__) . '/token_pull_cache.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
-// GET — 列出黑名单 Token + 今日各 IP 拉取统计
+// GET — 列出黑名单 Token，并读取后台准备的拉取统计
 if ($method === 'GET') {
     $entries = read_token_blacklist();
     if (empty($entries)) {
         json_out(['ok' => true, 'entries' => []]);
     }
 
-    $blacklistedSet = array_flip(array_column($entries, 'token'));
-
-    // Count today's pull attempts for each blacklisted Token and remember the latest
-    // pull time found in the retained access log. Requester IPs are not exposed here.
-    $tokenPullCount = []; // token => count
-    $tokenLastPull  = []; // token => ['ts' => unix timestamp, 'time' => display time]
+    $logStat = @stat(LOG_FILE);
+    $cache = $logStat ? read_token_pull_cache(TOKEN_PULL_CACHE_FILE, $logStat, access_log_revision(LOG_FILE)) : null;
     $todayKey = app_today_key();
-
-    if (file_exists(LOG_FILE)) {
-        $handle = fopen(LOG_FILE, 'r');
-        if ($handle) {
-            while (($line = fgets($handle)) !== false) {
-                $parsed = parse_access_log_line($line);
-                if (!$parsed) continue;
-                $request = $parsed['request'];
-                $tok = token_from_request($request);
-                if ($tok === '') continue;
-                if (!isset($blacklistedSet[$tok])) continue;
-
-                $dt = log_datetime($line);
-                if (!$dt) continue;
-                $localDt = $dt->setTimezone(app_timezone());
-                if ($localDt->format('Y-m-d') === $todayKey) {
-                    $tokenPullCount[$tok] = ($tokenPullCount[$tok] ?? 0) + 1;
-                }
-
-                $ts = $localDt->getTimestamp();
-                if (!isset($tokenLastPull[$tok]) || $ts > $tokenLastPull[$tok]['ts']) {
-                    $tokenLastPull[$tok] = [
-                        'ts' => $ts,
-                        'time' => $localDt->format('Y-m-d H:i:s'),
-                    ];
-                }
-            }
-            fclose($handle);
-        }
-    }
-
-    $result = array_map(function ($e) use ($tokenPullCount, $tokenLastPull) {
-        $tok   = $e['token'];
-        $e['today_total'] = $tokenPullCount[$tok] ?? 0;
-        $e['last_pull_at'] = $tokenLastPull[$tok]['time'] ?? '';
+    $logEmpty = ($logStat['size'] ?? null) === 0;
+    $result = array_map(function ($e) use ($cache, $todayKey, $logEmpty) {
+        $stats = !empty($cache['complete']) ? ($cache['stats'][token_pull_cache_key($e['token'])] ?? null) : null;
+        $latest = $stats['latest'] ?? null;
+        $e['stats_ready'] = $logEmpty || $stats !== null;
+        $e['today_total'] = $e['stats_ready'] ? ($stats['days'][$todayKey] ?? 0) : null;
+        $e['last_pull_at'] = $latest === null ? '' : date('Y-m-d H:i:s', $latest);
         return $e;
     }, $entries);
 

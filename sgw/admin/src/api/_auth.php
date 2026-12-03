@@ -12,3 +12,8 @@ require_once dirname(__DIR__) . '/config.php';
 if (empty($_SESSION['auth'])) {
     json_out(['ok' => false, 'error' => 'Unauthorized'], 401);
 }
+
+// Allow reads from the same browser to run concurrently.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+    session_write_close();
+}

@@ -178,17 +178,17 @@ function request_path_from_log(string $request): string {
 }
 
 function subscribe_path_candidates(): array {
-    return array_values(array_unique([
+    static $paths = null;
+    return $paths ??= array_values(array_unique([
         current_subscribe_path(),
         '/s',
         '/api/v1/client/subscribe',
     ]));
 }
 
-function is_subscribe_request(string $request): bool {
-    $path = request_path_from_log($request);
+function is_subscribe_request(string $request, ?string $path = null): bool {
+    $path ??= request_path_from_log($request);
     foreach (subscribe_path_candidates() as $prefix) {
-        $prefix = normalize_path_value($prefix, '/s');
         if ($path === $prefix || str_starts_with($path, $prefix . '/')) {
             return true;
         }
@@ -196,16 +196,13 @@ function is_subscribe_request(string $request): bool {
     return false;
 }
 
-function token_from_request(string $request): string {
+function token_from_request(string $request, ?string $path = null): string {
     if (preg_match('/[?&]token=([^&\s"]+)/i', $request, $m)) {
         return rawurldecode($m[1]);
     }
 
-    if (!is_subscribe_request($request)) return '';
-
-    $path = request_path_from_log($request);
+    $path ??= request_path_from_log($request);
     foreach (subscribe_path_candidates() as $prefix) {
-        $prefix = normalize_path_value($prefix, '/s');
         if (str_starts_with($path, $prefix . '/')) {
             $rest = substr($path, strlen($prefix) + 1);
             $token = strtok($rest, '/');
